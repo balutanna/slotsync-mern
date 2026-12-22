@@ -1,4 +1,15 @@
 ﻿import { useEffect, useState } from 'react';
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+} from 'recharts';
 import API from '../api/axios';
 
 export default function HostDashboard() {
@@ -11,7 +22,16 @@ export default function HostDashboard() {
     endHour: 17,
   });
   const [myServices, setMyServices] = useState([]);
-  const [dashboard, setDashboard] = useState({ bookings: [], stats: [] });
+  const [dashboard, setDashboard] = useState({
+    bookings: [],
+    stats: [],
+    analytics: {
+      totalBookings: 0,
+      cancellationRate: 0,
+      dailyTrends: [],
+      peakHours: [],
+    },
+  });
 
   const loadHostData = async () => {
     try {
@@ -41,8 +61,9 @@ export default function HostDashboard() {
     }
   };
 
-  const confirmedCount = dashboard.stats.find((s) => s._id === 'Confirmed') ?.count || 0;
-  const cancelledCount = dashboard.stats.find((s) => s._id === 'Cancelled') ?.count || 0;
+  const confirmedCount = dashboard.stats?.find((s) => s._id === 'Confirmed')?.count || 0;
+  const cancelledCount = dashboard.stats?.find((s) => s._id === 'Cancelled')?.count || 0;
+  const { cancellationRate = 0, dailyTrends = [], peakHours = [] } = dashboard.analytics || {};
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-8 space-y-8">
@@ -50,7 +71,8 @@ export default function HostDashboard() {
         <h1 className="text-2xl font-bold text-slate-900">Host & Resource Management Dashboard</h1>
         <p className="text-sm text-slate-600">Create bookable schedules and track incoming appointments.</p>
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white p-5 rounded-xl border border-slate-200">
           <p className="text-xs font-semibold text-slate-500 uppercase">Active Services</p>
           <p className="text-3xl font-bold text-indigo-600 mt-1">{myServices.length}</p>
@@ -63,7 +85,52 @@ export default function HostDashboard() {
           <p className="text-xs font-semibold text-slate-500 uppercase">Cancelled Slots</p>
           <p className="text-3xl font-bold text-rose-600 mt-1">{cancelledCount}</p>
         </div>
+        <div className="bg-white p-5 rounded-xl border border-slate-200">
+          <p className="text-xs font-semibold text-slate-500 uppercase">Cancellation Rate</p>
+          <p className="text-3xl font-bold text-amber-600 mt-1">{cancellationRate}%</p>
+        </div>
       </div>
+
+      <div className="grid lg:grid-cols-2 gap-6">
+        <div className="bg-white p-6 rounded-xl border border-slate-200">
+          <h2 className="font-bold text-base text-slate-800 mb-4">Daily Confirmed Bookings</h2>
+          {dailyTrends.length === 0 ? (
+            <p className="text-sm text-slate-500 py-12 text-center">No booking trend data yet.</p>
+          ) : (
+            <div className="h-60">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={dailyTrends}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="date" tick={{ fontSize: 12 }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
+                  <Tooltip />
+                  <Area type="monotone" dataKey="bookings" stroke="#4f46e5" fill="#e0e7ff" strokeWidth={2} />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white p-6 rounded-xl border border-slate-200">
+          <h2 className="font-bold text-base text-slate-800 mb-4">Peak Booking Hours</h2>
+          {peakHours.length === 0 ? (
+            <p className="text-sm text-slate-500 py-12 text-center">No peak hour data yet.</p>
+          ) : (
+            <div className="h-60">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={peakHours}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <XAxis dataKey="time" tick={{ fontSize: 12 }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
+                  <Tooltip />
+                  <Bar dataKey="count" fill="#10b981" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
+      </div>
+
       <div className="grid lg:grid-cols-12 gap-6">
         <div className="lg:col-span-5 bg-white p-6 rounded-xl border border-slate-200">
           <h2 className="font-bold text-lg text-slate-800 mb-4">Add Bookable Service / Room</h2>
@@ -103,6 +170,7 @@ export default function HostDashboard() {
             <button type="submit" className="w-full bg-indigo-600 text-white py-2.5 rounded-lg text-sm font-semibold hover:bg-indigo-700 cursor-pointer">Publish Schedule</button>
           </form>
         </div>
+
         <div className="lg:col-span-7 bg-white p-6 rounded-xl border border-slate-200">
           <h2 className="font-bold text-lg text-slate-800 mb-4">Incoming Bookings</h2>
           {dashboard.bookings.length === 0 ? (
@@ -128,3 +196,4 @@ export default function HostDashboard() {
     </div>
   );
 }
+

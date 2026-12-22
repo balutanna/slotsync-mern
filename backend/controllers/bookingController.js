@@ -1,5 +1,7 @@
 ﻿import Service from '../models/Service.js';
 import Booking from '../models/Booking.js';
+import User from '../models/User.js';
+import { sendBookingEmail } from '../utils/sendEmail.js';
 
 const toMinutes = (timeStr) => {
   const [h, m] = timeStr.split(':').map(Number);
@@ -12,8 +14,6 @@ const toTimeStr = (mins) => {
   return `${h}:${m}`;
 };
 
-// @desc    Dynamically generate time slots & flag booked ones
-// @route   GET /api/bookings/slots?serviceId=...&date=YYYY-MM-DD
 export const getAvailableSlots = async (req, res) => {
   try {
     const { serviceId, date } = req.query;
@@ -39,7 +39,6 @@ export const getAvailableSlots = async (req, res) => {
       const slotStart = toTimeStr(current);
       const slotEnd = toTimeStr(current + step);
 
-      // Interval overlap check
       const isBooked = existingBookings.some((b) => {
         const bStart = toMinutes(b.startTime);
         const bEnd = toMinutes(b.endTime);
@@ -59,8 +58,6 @@ export const getAvailableSlots = async (req, res) => {
   }
 };
 
-// @desc    Book a time slot with double-booking conflict prevention
-// @route   POST /api/bookings
 export const createBooking = async (req, res) => {
   try {
     const { serviceId, date, startTime, endTime, notes } = req.body;
@@ -71,7 +68,6 @@ export const createBooking = async (req, res) => {
     const reqStart = toMinutes(startTime);
     const reqEnd = toMinutes(endTime);
 
-    // Check for any overlapping confirmed booking on the same service & date
     const existingBookings = await Booking.find({
       service: serviceId,
       date,
@@ -100,14 +96,39 @@ export const createBooking = async (req, res) => {
       notes: notes || '',
     });
 
+    const hostUser = await User.findById(service.host).select('name email');
+    if (req.user?.email) {
+      sendBookingEmail({
+        to: req.user.email,
+        subject: `Booking Confirmed: ${service.title} on ${date}`,
+        html: `<h3>Your appointment is confirmed!</h3>
+               <p><strong>Service:</strong> ${service.title}</p>
+               <p><strong>Date:</strong> ${date}</p>
+               <p><strong>Time:</strong> ${startTime} - ${endTime}</p>`,
+      });
+    }
+    if (hostUser?.email) {
+      sendBookingEmail({
+        to: hostUser.email,
+        subject: `New Booking: ${service.title} on ${date}`,
+        html: `<h3>You have a new booking</h3>
+               <p><strong>Client:</strong> ${req.user.name || req.user.email}</p>
+               <p><strong>Service:</strong> ${service.title}</p>
+               <p><strong>Date & Time:</strong> ${date} (${startTime} - ${endTime})</p>`,
+      });
+    }
+
     res.status(201).json(booking);
   } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({
+        message: 'Slot conflict: Another user just secured this slot milliseconds ago.',
+      });
+    }
     res.status(500).json({ message: error.message });
   }
 };
 
-// @desc    Get client's bookings
-// @route   GET /api/bookings/my-bookings
 export const getMyBookings = async (req, res) => {
   try {
     const bookings = await Booking.find({ client: req.user._id })
@@ -120,30 +141,40 @@ export const getMyBookings = async (req, res) => {
   }
 };
 
-// @desc    Cancel a booking (frees up the slot immediately)
-// @route   PATCH /api/bookings/:id/cancel
 export const cancelBooking = async (req, res) => {
   try {
-    const booking = await Booking.findById(req.params.id);
+    const booking = await Booking.findById(req.params.id)
+      .populate('service', 'title')
+      .populate('client', 'email name')
+      .populate('host', 'email name');
+
     if (!booking) return res.status(404).json({ message: 'Booking not found' });
 
     if (
-      booking.client.toString() !== req.user._id.toString() &&
-      booking.host.toString() !== req.user._id.toString()
+      booking.client._id.toString() !== req.user._id.toString() &&
+      booking.host._id.toString() !== req.user._id.toString()
     ) {
       return res.status(403).json({ message: 'Not authorized to cancel this booking' });
     }
 
     booking.status = 'Cancelled';
     await booking.save();
+
+    const recipients = [booking.client?.email, booking.host?.email].filter(Boolean);
+    if (recipients.length) {
+      sendBookingEmail({
+        to: recipients.join(','),
+        subject: `Booking Cancelled: ${booking.service?.title || 'Appointment'} on ${booking.date}`,
+        html: `<p>The booking for <strong>${booking.service?.title}</strong> on <strong>${booking.date}</strong> (${booking.startTime} - ${booking.endTime}) has been cancelled.</p>`,
+      });
+    }
+
     res.status(200).json({ message: 'Booking cancelled and slot freed', booking });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
 
-// @desc    Host Analytics & Incoming Schedule
-// @route   GET /api/bookings/host/dashboard
 export const getHostDashboard = async (req, res) => {
   try {
     const bookings = await Booking.find({ host: req.user._id })
@@ -153,16 +184,38 @@ export const getHostDashboard = async (req, res) => {
 
     const stats = await Booking.aggregate([
       { $match: { host: req.user._id } },
-      {
-        $group: {
-          _id: '$status',
-          count: { $sum: 1 },
-        },
-      },
+      { $group: { _id: '$status', count: { $sum: 1 } } },
     ]);
 
-    res.status(200).json({ bookings, stats });
+    const dailyTrends = await Booking.aggregate([
+      { $match: { host: req.user._id, status: 'Confirmed' } },
+      { $group: { _id: '$date', bookings: { $sum: 1 } } },
+      { $sort: { _id: 1 } },
+      { $limit: 14 },
+    ]);
+
+    const peakHours = await Booking.aggregate([
+      { $match: { host: req.user._id, status: 'Confirmed' } },
+      { $group: { _id: '$startTime', count: { $sum: 1 } } },
+      { $sort: { _id: 1 } },
+    ]);
+
+    const total = bookings.length;
+    const cancelled = bookings.filter((b) => b.status === 'Cancelled').length;
+    const cancellationRate = total > 0 ? Math.round((cancelled / total) * 100) : 0;
+
+    res.status(200).json({
+      bookings,
+      stats,
+      analytics: {
+        totalBookings: total,
+        cancellationRate,
+        dailyTrends: dailyTrends.map((d) => ({ date: d._id, bookings: d.bookings })),
+        peakHours: peakHours.map((h) => ({ time: h._id, count: h.count })),
+      },
+    });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
 };
+
